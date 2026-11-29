@@ -1,110 +1,165 @@
 
-export default async function handler(req, res) {
-  if (req.method !== "POST") {
-    return res.status(405).json({ error: "Method not allowed" });
-  }
-
-  try {
-    const apiKey = process.env.GEMINI_API_KEY;
-
-    if (!apiKey) {
-      return res.status(500).json({
-        error: "GEMINI_API_KEY is missing in Vercel Environment Variables."
-      });
-    }
-
-    const { resume, jobDescription } = req.body || {};
-
-    if (
-      typeof resume !== "string" ||
-      typeof jobDescription !== "string" ||
-      resume.trim().length < 50 ||
-      jobDescription.trim().length < 50
-    ) {
-      return res.status(400).json({
-        error: "Please provide a resume and job description with at least 50 characters each."
-      });
-    }
-
-    const prompt = `
-You are an expert career coach and ATS specialist.
-
-Analyze the resume against the job description.
-
-RESUME:
-${resume}
-
-JOB DESCRIPTION:
-${jobDescription}
-
-Return ONLY a valid JSON object with these exact fields:
-{
-  "ats_score": 75,
-  "summary": "2-3 sentence overall assessment",
-  "strengths": ["strength 1", "strength 2"],
-  "missing_keywords": ["keyword 1", "keyword 2"],
-  "improvements": ["improvement 1", "improvement 2"]
+function escapeHTML(value) {
+  return String(value ?? "").replace(/[&<>"']/g, char => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  })[char]);
 }
 
-Rules:
-- ATS score must be a number between 0 and 100.
-- Missing keywords must come from the job description.
-- Strengths must describe what the resume does well.
-- Improvements must be actionable.
-- Do not invent candidate experience or skills.
-- Keep each point concise.
-- Do not include text outside the JSON object.
-`;
+function showError(message) {
+  const resultsDiv = document.getElementById("results");
 
-    const response = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey
-        },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [{ text: prompt }]
-            }
-          ],
-          generationConfig: {
-            temperature: 0.3,
-            responseMimeType: "application/json",
-            maxOutputTokens: 2048
-          }
-        })
-      }
-    );
+  resultsDiv.innerHTML = `
+    <div class="error-box">
+      <span style="font-size:20px;">❌</span>
+      <div>
+        <strong>Analysis Failed</strong><br>
+        <span style="font-size:13px;">
+          ${escapeHTML(message)}
+        </span>
+      </div>
+    </div>
+  `;
+}
+
+async function analyzeResume() {
+  const resume = document.getElementById("resume").value.trim();
+  const jobDesc = document.getElementById("jobDesc").value.trim();
+  const resultsDiv = document.getElementById("results");
+  const analyzeBtn = document.getElementById("analyzeBtn");
+
+  if (!resume || !jobDesc) {
+    showError("Please fill in both Resume and Job Description fields.");
+    return;
+  }
+
+  if (resume.length < 50 || jobDesc.length < 50) {
+    showError("Please enter at least 50 characters in both fields.");
+    return;
+  }
+
+  analyzeBtn.disabled = true;
+  analyzeBtn.textContent = "AI is analyzing...";
+
+  resultsDiv.innerHTML = `
+    <div class="loading">
+      <div class="spinner"></div>
+      <p>Analyzing your resume...</p>
+    </div>
+  `;
+
+  try {
+    const response = await fetch("/api/analyze", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        resume: resume,
+        jobDescription: jobDesc
+      })
+    });
 
     const data = await response.json();
 
     if (!response.ok) {
-      return res.status(response.status).json({
-        error: data.error?.message || "Gemini API request failed."
-      });
+      throw new Error(data.error || "API request failed.");
     }
 
-    const generatedText =
-      data.candidates?.[0]?.content?.parts?.[0]?.text;
-
-    if (!generatedText) {
-      return res.status(500).json({
-        error: "Gemini returned an empty response."
-      });
+    if (!data.result) {
+      throw new Error("No analysis received from AI.");
     }
 
-    const result = JSON.parse(generatedText);
+    const analysis = typeof data.result === "string"
+      ? JSON.parse(data.result)
+      : data.result;
 
-    return res.status(200).json({ result });
+    if (
+      typeof analysis.ats_score !== "number" ||
+      analysis.ats_score < 0 ||
+      analysis.ats_score > 100 ||
+      typeof analysis.summary !== "string" ||
+      !Array.isArray(analysis.strengths) ||
+      !Array.isArray(analysis.missing_keywords) ||
+      !Array.isArray(analysis.improvements)
+    ) {
+      throw new Error("AI returned an invalid response format.");
+    }
+
+    displayResults(analysis);
 
   } catch (error) {
-    console.error("Analysis error:", error);
+    console.error(error);
+    showError(error.message || "Something went wrong.");
 
-    return res.status(500).json({
-      error: error.message || "Internal server error."
-    });
+  } finally {
+    analyzeBtn.disabled = false;
+    analyzeBtn.innerHTML = "<span>🚀</span> Analyze Resume";
   }
+}
+
+function displayResults(analysis) {
+  const resultsDiv = document.getElementById("results");
+
+  const strengths = analysis.strengths
+    .map(item => `<li>${escapeHTML(item)}</li>`)
+    .join("");
+
+  const improvements = analysis.improvements
+    .map(item => `<li>${escapeHTML(item)}</li>`)
+    .join("");
+
+  const keywords = analysis.missing_keywords
+    .map(item => `<span class="keyword">${escapeHTML(item)}</span>`)
+    .join("");
+
+  const score = Math.round(analysis.ats_score);
+
+  resultsDiv.innerHTML = `
+    <div class="result-card score-card">
+      <h4>📊 ATS Compatibility Score</h4>
+      <div class="score-circle"
+        style="--score-deg:${score * 3.6}deg">
+        <div class="score-number">${score}</div>
+        <div class="score-label">OUT OF 100</div>
+      </div>
+      <p class="score-message">
+        ${score >= 80 ? "Excellent match!" :
+          score >= 60 ? "Good match. Some improvements needed." :
+          "Your resume needs improvement."}
+      </p>
+    </div>
+
+    <div class="result-card">
+      <h4>📝 Overall Summary</h4>
+      <p>${escapeHTML(analysis.summary)}</p>
+    </div>
+
+    <div class="result-card">
+      <h4>✅ Your Strengths</h4>
+      <ul class="insight-list">${strengths}</ul>
+    </div>
+
+    <div class="result-card">
+      <h4>🔍 Missing Keywords</h4>
+      <div class="keyword-list">
+        ${keywords || "No missing keywords found."}
+      </div>
+    </div>
+
+    <div class="result-card">
+      <h4>💡 Suggested Improvements</h4>
+      <ul class="insight-list improvement-list">
+        ${improvements}
+      </ul>
+    </div>
+  `;
+
+  resultsDiv.scrollIntoView({
+    behavior: "smooth",
+    block: "start"
+  });
 }
