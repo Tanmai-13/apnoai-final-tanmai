@@ -1,9 +1,7 @@
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
-    return res.status(405).json({
-      error: "Method not allowed"
-    });
+    return res.status(405).json({ error: "Method not allowed" });
   }
 
   try {
@@ -31,32 +29,31 @@ export default async function handler(req, res) {
     const prompt = `
 You are an expert career coach and ATS specialist.
 
-Analyze the resume against the job description.
-
-Return ONLY valid JSON with these fields:
-{
-  "ats_score": 75,
-  "summary": "Short resume analysis",
-  "strengths": ["Strength 1", "Strength 2"],
-  "missing_keywords": ["Keyword 1", "Keyword 2"],
-  "improvements": ["Improvement 1", "Improvement 2"]
-}
-
-Rules:
-- ats_score must be a number between 0 and 100.
-- strengths, missing_keywords and improvements must be arrays of strings.
-- Give honest and useful feedback.
-- Do not invent qualifications or experience.
+Analyze the following resume against the job description.
 
 RESUME:
 ${resume}
 
 JOB DESCRIPTION:
 ${jobDescription}
+
+Return ONLY valid JSON. Do not use markdown or code fences.
+
+Use exactly this JSON structure:
+{
+  "ats_score": 0,
+  "summary": "A short summary of the resume match",
+  "strengths": ["strength 1", "strength 2"],
+  "missing_keywords": ["keyword 1", "keyword 2"],
+  "improvements": ["improvement 1", "improvement 2"]
+}
+
+The ats_score must be a number between 0 and 100.
+All other fields must follow the specified format.
 `;
 
     const response = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+      "https://generativelanguage.googleapis.com/v1beta/interactions",
       {
         method: "POST",
         headers: {
@@ -64,16 +61,8 @@ ${jobDescription}
           "x-goog-api-key": apiKey
         },
         body: JSON.stringify({
-          contents: [
-            {
-              parts: [{ text: prompt }]
-            }
-          ],
-          generationConfig: {
-            temperature: 0.3,
-            responseMimeType: "application/json",
-            maxOutputTokens: 2048
-          }
+          model: "gemini-3.8-flash",
+          input: prompt
         })
       }
     );
@@ -86,8 +75,15 @@ ${jobDescription}
       });
     }
 
-    const generatedText =
-      data.candidates?.[0]?.content?.parts?.[0]?.text;
+    const steps = data.steps || [];
+    const outputStep = [...steps]
+      .reverse()
+      .find(step => step.type === "model_output");
+
+    const generatedText = outputStep?.content
+      ?.filter(item => item.type === "text")
+      .map(item => item.text)
+      .join("");
 
     if (!generatedText) {
       return res.status(500).json({
@@ -95,7 +91,13 @@ ${jobDescription}
       });
     }
 
-    const result = JSON.parse(generatedText);
+    const cleanText = generatedText
+      .replace(/^```json\s*/i, "")
+      .replace(/^```\s*/i, "")
+      .replace(/\s*```$/, "")
+      .trim();
+
+    const result = JSON.parse(cleanText);
 
     return res.status(200).json({ result });
 
