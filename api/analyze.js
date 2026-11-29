@@ -62,7 +62,7 @@ The ats_score must be between 0 and 100.
           "x-goog-api-key": apiKey
         },
         body: JSON.stringify({
-          model: "gemini-3.8-flash",
+          model: "gemini-3.5-flash-lite",
           input: prompt,
           store: false
         })
