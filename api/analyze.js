@@ -4,12 +4,15 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 25000);
+
   try {
     const apiKey = process.env.GEMINI_API_KEY;
 
     if (!apiKey) {
       return res.status(500).json({
-        error: "GEMINI_API_KEY is missing in Vercel Environment Variables."
+        error: "GEMINI_API_KEY is missing in Vercel."
       });
     }
 
@@ -22,14 +25,14 @@ export default async function handler(req, res) {
       jobDescription.trim().length < 50
     ) {
       return res.status(400).json({
-        error: "Please provide a resume and job description with at least 50 characters each."
+        error: "Resume and job description must each contain at least 50 characters."
       });
     }
 
     const prompt = `
 You are an expert career coach and ATS specialist.
 
-Analyze the following resume against the job description.
+Analyze this resume against this job description.
 
 RESUME:
 ${resume}
@@ -37,37 +40,46 @@ ${resume}
 JOB DESCRIPTION:
 ${jobDescription}
 
-Return ONLY valid JSON. Do not use markdown or code fences.
-
-Use exactly this JSON structure:
+Return only valid JSON in this exact format:
 {
-  "ats_score": 0,
-  "summary": "A short summary of the resume match",
+  "ats_score": 75,
+  "summary": "Short resume match summary",
   "strengths": ["strength 1", "strength 2"],
   "missing_keywords": ["keyword 1", "keyword 2"],
   "improvements": ["improvement 1", "improvement 2"]
 }
 
-The ats_score must be a number between 0 and 100.
-All other fields must follow the specified format.
+The ats_score must be between 0 and 100.
 `;
 
     const response = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/interactions",
+      "https://generativelanguage.googleapis.com/v1/interactions",
       {
         method: "POST",
+        signal: controller.signal,
         headers: {
           "Content-Type": "application/json",
           "x-goog-api-key": apiKey
         },
         body: JSON.stringify({
           model: "gemini-3.8-flash",
-          input: prompt
+          input: prompt,
+          store: false
         })
       }
     );
 
-    const data = await response.json();
+    const responseText = await response.text();
+
+    let data;
+    try {
+      data = JSON.parse(responseText);
+    } catch {
+      return res.status(502).json({
+        error: "Gemini returned an invalid response: " +
+          responseText.slice(0, 300)
+      });
+    }
 
     if (!response.ok) {
       return res.status(response.status).json({
@@ -75,8 +87,8 @@ All other fields must follow the specified format.
       });
     }
 
-    const steps = data.steps || [];
-    const outputStep = [...steps]
+    const outputStep = (data.steps || [])
+      .slice()
       .reverse()
       .find(step => step.type === "model_output");
 
@@ -86,8 +98,8 @@ All other fields must follow the specified format.
       .join("");
 
     if (!generatedText) {
-      return res.status(500).json({
-        error: "Gemini returned an empty response."
+      return res.status(502).json({
+        error: "Gemini returned no text. Status: " + data.status
       });
     }
 
@@ -104,8 +116,17 @@ All other fields must follow the specified format.
   } catch (error) {
     console.error("Analysis error:", error);
 
+    if (error.name === "AbortError") {
+      return res.status(504).json({
+        error: "Gemini request timed out after 25 seconds. Please try again."
+      });
+    }
+
     return res.status(500).json({
       error: error.message || "Internal server error."
     });
+
+  } finally {
+    clearTimeout(timeout);
   }
 }
